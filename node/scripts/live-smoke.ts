@@ -18,8 +18,11 @@
  *   $env:ENTRA_SCIM_LIVE=1; npm run smoke:live        # PowerShell
  *
  * Pass flags by calling tsx directly — npm swallows them on Windows:
- *   npx tsx scripts/live-smoke.ts --rehearse          # dry-run / mock, zero cost
  *   npx tsx scripts/live-smoke.ts --sweep --confirm   # delete orphans from a crash
+ *
+ * Rehearse at zero cost. --rehearse does not make a run offline by itself: it
+ * acknowledges a dry run or a mock target, and is refused without one.
+ *   ENTRA_SCIM_DRY_RUN=1 npx tsx scripts/live-smoke.ts --rehearse
  */
 import { randomBytes } from "node:crypto";
 import { dirname, resolve } from "node:path";
@@ -31,6 +34,7 @@ import { ScimClient } from "../src/scim/client.js";
 import { createServer } from "../src/server.js";
 import { SCHEMA_ENTRA_CSA, SCIM_BASE_URL } from "../src/scim/types.js";
 import { loadDotEnv } from "./lib/dotenv.mjs";
+import { decideRun } from "./lib/run-guard.js";
 
 /** Every tool registered by createServer. The run must touch all of them. */
 const ALL_TOOLS = [
@@ -125,29 +129,26 @@ async function main(): Promise<void> {
   const staticToken = Boolean(process.env.ENTRA_SCIM_STATIC_TOKEN?.trim());
   const baseUrl = process.env.ENTRA_SCIM_BASE_URL?.trim() || SCIM_BASE_URL;
 
-  // A rehearsal proves the script's own logic; it proves nothing about the live
-  // API, so it must never be mistaken for a real pass.
-  if ((dryRun || staticToken) && !rehearse) {
-    fail(
-      `Refusing to run: ${dryRun ? "ENTRA_SCIM_DRY_RUN=1" : "ENTRA_SCIM_STATIC_TOKEN"} is set, so this run ` +
-        `would prove nothing about the live API.\n` +
-        `Pass --rehearse to acknowledge that, or unset it for a real run.`,
+  // Live, rehearsal, or not at all. The rules live in lib/run-guard.ts so they
+  // can be tested without running this script.
+  const decision = decideRun({
+    rehearse,
+    confirmed: Boolean(values.confirm) || process.env.ENTRA_SCIM_LIVE === "1",
+    dryRun,
+    staticToken,
+  });
+  if (decision.mode === "refused") fail(`Refusing to run: ${decision.reason}`);
+  if (decision.mode === "unconfirmed") {
+    process.stdout.write(
+      `\nThis will make ~21 billed SCIM calls against a real tenant, and create\n` +
+        `then delete throwaway users and a group.\n\n` +
+        `  tenant:   ${process.env.ENTRA_TENANT_ID ?? "(unset)"}\n` +
+        `  client:   ${process.env.ENTRA_CLIENT_ID ?? "(unset)"}\n` +
+        `  endpoint: ${baseUrl}\n` +
+        `  domain:   ${process.env.ENTRA_SCIM_SMOKE_DOMAIN ?? "(unset — required)"}\n\n` +
+        `Re-run with ENTRA_SCIM_LIVE=1, or pass --confirm.\n`,
     );
-  }
-  if (!dryRun && !staticToken && !rehearse) {
-    const confirmed = values.confirm || process.env.ENTRA_SCIM_LIVE === "1";
-    if (!confirmed) {
-      process.stdout.write(
-        `\nThis will make ~21 billed SCIM calls against a real tenant, and create\n` +
-          `then delete throwaway users and a group.\n\n` +
-          `  tenant:   ${process.env.ENTRA_TENANT_ID ?? "(unset)"}\n` +
-          `  client:   ${process.env.ENTRA_CLIENT_ID ?? "(unset)"}\n` +
-          `  endpoint: ${baseUrl}\n` +
-          `  domain:   ${process.env.ENTRA_SCIM_SMOKE_DOMAIN ?? "(unset — required)"}\n\n` +
-          `Re-run with ENTRA_SCIM_LIVE=1, or pass --confirm.\n`,
-      );
-      process.exit(2);
-    }
+    process.exit(2);
   }
 
   // A static token cannot be combined with a real credential, and once .env
@@ -863,7 +864,9 @@ Usage: npx tsx scripts/live-smoke.ts [options]
 
 Options:
   --confirm     Proceed without ENTRA_SCIM_LIVE=1 (~21 billed SCIM calls)
-  --rehearse    Allow a dry-run or mock target; proves the script, not the API
+  --rehearse    Acknowledge a dry-run or mock target; proves the script, not the
+                API. Needs ENTRA_SCIM_DRY_RUN=1 or ENTRA_SCIM_STATIC_TOKEN, and
+                is refused without one: it never stands in for --confirm
   --csa-only    Only the two Custom Security Attribute tools (~5 calls), with a
                 read-back to prove the value round-trips
   --sweep       List (and with --confirm, delete) stranded ${SMOKE_PREFIX}* users
