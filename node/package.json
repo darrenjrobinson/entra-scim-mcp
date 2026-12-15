@@ -1,6 +1,6 @@
 {
   "name": "entra-scim-mcp",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "Model Context Protocol server for Microsoft Entra ID SCIM 2.0 inbound provisioning.",
   "mcpName": "io.github.darrenjrobinson/entra-scim-mcp",
   "type": "module",
@@ -64,7 +64,7 @@
     "directory": "node"
   },
   "dependencies": {
-    "@azure/identity": "^4.13.1",
+    "@azure/identity": "^4.14.1",
     "@modelcontextprotocol/server": "^2.3.1",
     "zod": "^4.6.7"
   },
