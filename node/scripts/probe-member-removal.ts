@@ -30,6 +30,7 @@ import { ScimClient } from "../src/scim/client.js";
 import { SCIM_BASE_URL } from "../src/scim/types.js";
 import { createServer } from "../src/server.js";
 import { loadDotEnv } from "./lib/dotenv.mjs";
+import { decideRun } from "./lib/run-guard.js";
 
 const scriptDir = dirname(fileURLToPath(import.meta.url));
 loadDotEnv(resolve(scriptDir, "..", ".env"));
@@ -48,12 +49,16 @@ const dryRun = process.env.ENTRA_SCIM_DRY_RUN === "1";
 const staticToken = Boolean(process.env.ENTRA_SCIM_STATIC_TOKEN?.trim());
 const rehearse = Boolean(values.rehearse);
 
-if ((dryRun || staticToken) && !rehearse) {
-  fail(
-    "ENTRA_SCIM_DRY_RUN or ENTRA_SCIM_STATIC_TOKEN is set; such a run proves nothing. Pass --rehearse to acknowledge, or unset it.",
-  );
-}
-if (!rehearse && !values.confirm && process.env.ENTRA_SCIM_LIVE !== "1") {
+// Same rules as live-smoke.ts: --rehearse acknowledges a dry run or a mock
+// target and is refused without one, so it can never stand in for --confirm.
+const decision = decideRun({
+  rehearse,
+  confirmed: Boolean(values.confirm) || process.env.ENTRA_SCIM_LIVE === "1",
+  dryRun,
+  staticToken,
+});
+if (decision.mode === "refused") fail(decision.reason);
+if (decision.mode === "unconfirmed") {
   fail(
     "this makes ~20 billed calls against a real tenant. Re-run with --confirm or ENTRA_SCIM_LIVE=1.",
   );
